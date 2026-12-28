@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" width="64" height="64" alt="HTTPSense">
+
 # HTTPSense
 
 Minimal HTTP/HTTPS reverse proxy and auto-discovery hub for PS5 built with Mongoose (`7.24`).

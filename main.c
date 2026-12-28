@@ -111,6 +111,15 @@ static void handle_sigterm(int sig) {
   g_running = 0;
 }
 
+static const char *k_logo_svg =
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'>"
+    "<rect width='64' height='64' rx='14' fill='#0b0f19'/>"
+    "<path d='M15 50 C14 34, 15 20, 21 11 L25 14 C23 24, 23 36, 24 50 Z' fill='#e5e7eb'/>"
+    "<path d='M49 50 C50 34, 49 20, 43 11 L39 14 C41 24, 41 36, 40 50 Z' fill='#e5e7eb'/>"
+    "<path d='M32 16 V49' stroke='#3b82f6' stroke-width='4.5' stroke-linecap='round'/>"
+    "<circle cx='32' cy='11' r='2.8' fill='#60a5fa'/>"
+    "</svg>";
+
 static const char *k_fallback_svg =
     "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
     "<rect width='64' height='64' rx='14' fill='#1c2438'/>"
@@ -1363,6 +1372,7 @@ static void serve_login_page(struct mg_connection *c, int failed) {
       "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n",
       "<!doctype html><html><head><meta charset=utf-8>"
       "<meta name=viewport content='width=device-width,initial-scale=1'>"
+      "<link rel=icon type=image/svg+xml href=/favicon.svg>"
       "<title>HTTPSense - Sign In</title>"
       "<style>"
       "*{box-sizing:border-box}"
@@ -1406,6 +1416,7 @@ static void serve_index(struct mg_connection *c, int edit_mode) {
       buf + off, cap - off,
       "<!doctype html><html><head><meta charset=utf-8>"
       "<meta name=viewport content='width=device-width,initial-scale=1'>"
+      "<link rel=icon type=image/svg+xml href=/favicon.svg>"
       "<title>HTTPSense</title>"
       "<style>"
       "*{box-sizing:border-box}"
@@ -1449,8 +1460,10 @@ static void serve_index(struct mg_connection *c, int edit_mode) {
       ".mini.ok{background:#1d4ed8;border-color:#3b82f6;color:#fff}"
       ".mini.del:hover{border-color:#ef4444;color:#fca5a5}"
       "</style></head><body><div class=wrap>"
-      "<div class=hdr><div><h1 class=title>HTTPSense</h1>"
-      "<div class=sub>%d active (%d total) &middot; %s</div></div>"
+      "<div class=hdr><div style='display:flex;align-items:center;gap:12px'>"
+      "<img src=/favicon.svg alt='' width=36 height=36 style='border-radius:9px;border:1px solid #1e293b'>"
+      "<div><h1 class=title>HTTPSense</h1>"
+      "<div class=sub>%d active (%d total) &middot; %s</div></div></div>"
       "<div class=acts>"
       "<input id=q class=search type=search placeholder='Filter...' oninput='f()'>"
       "<a class=btn href='/rescan'>Refresh</a>"
@@ -1592,6 +1605,7 @@ static void serve_logs_page(struct mg_connection *c) {
       buf + off, cap - off,
       "<!doctype html><html><head><meta charset=utf-8>"
       "<meta name=viewport content='width=device-width,initial-scale=1'>"
+      "<link rel=icon type=image/svg+xml href=/favicon.svg>"
       "<title>HTTPSense - Logs</title>"
       "<style>"
       "*{box-sizing:border-box}"
@@ -2133,6 +2147,12 @@ static void fn_server(struct mg_connection *c, int ev, void *ev_data) {
         }
       }
       mg_http_reply(c, 302, "Location: /?edit=1\r\n", "");
+      return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/favicon.svg"), NULL)) {
+      mg_http_reply(c, 200, "Content-Type: image/svg+xml\r\nCache-Control: public, max-age=86400\r\n",
+                    "%s", k_logo_svg);
       return;
     }
 
