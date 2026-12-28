@@ -1,0 +1,5 @@
+httpsense-host
+httpsense.elf
+*.o
+*.elf
+*.bin
