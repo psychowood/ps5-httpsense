@@ -59,3 +59,9 @@ make docker-image  # Build ps5-payload-sdk Docker image (once)
 make docker-build  # Build httpsense.elf for PS5
 make deploy PS5_HOST=192.168.1.140
 ```
+
+## License
+`HTTPSense` is licensed under the **GNU General Public License v2.0 only (`GPL-2.0-only`)** — see [LICENSE](LICENSE).
+
+- Built with [Mongoose](https://github.com/cesanta/mongoose) (`GPL-2.0-only` or commercial).
+- Cross-compiled for PS5 using [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk).
