@@ -20,6 +20,9 @@ On a jailbroken PS5, every web-enabled payload (such as Payload Manager, Dump Fo
 ### Edit Mode
 ![HTTPSense Edit Mode](screenshots/edit.png)
 
+### Login Page (Optional)
+![HTTPSense Login](screenshots/login.png)
+
 ## Features
 - **Automatic Payload Discovery**: on startup and on **Refresh** (`/rescan`), scans `127.0.0.1` TCP ports, sends `GET /`, keeps only services returning HTML (`text/html`), inherits `<title>` and `<link rel="icon">` / `/favicon.ico`, and saves them to `/data/httpsense/autodiscovery.conf`. Opening `/` also triggers a non-blocking background `/api/quickscan` over previously discovered and common PS5 web ports.
 - **Alphabetical Hub & Layered Configuration**: routes are sorted alphabetically and built by layering `/data/httpsense/overrides.conf` on top of `/data/httpsense/autodiscovery.conf`, so edits survive every refresh.

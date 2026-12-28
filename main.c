@@ -1390,7 +1390,10 @@ static void serve_login_page(struct mg_connection *c, int failed) {
       "padding:8px 10px;border-radius:8px;font-size:13px;margin-bottom:10px}"
       "</style></head><body>"
       "<form method=post action=/login>"
-      "<h3>HTTPSense</h3><p>Sign in to access payload services</p>%s"
+      "<div style='display:flex;align-items:center;gap:12px;margin-bottom:8px'>"
+      "<img src=/favicon.svg alt='' width=36 height=36 style='border-radius:9px;border:1px solid #1e293b'>"
+      "<h3 style='margin:0'>HTTPSense</h3></div>"
+      "<p>Sign in to access payload services</p>%s"
       "<input name=user placeholder='Username' value='%s' required>"
       "<input name=pass type=password placeholder='Password' autofocus required>"
       "<button type=submit>Sign In</button>"
@@ -2022,6 +2025,12 @@ static void fn_server(struct mg_connection *c, int ev, void *ev_data) {
   } else if (ev == MG_EV_HTTP_MSG) {
     struct mg_http_message *hm = (struct mg_http_message *) ev_data;
 
+    if (mg_match(hm->uri, mg_str("/favicon.svg"), NULL)) {
+      mg_http_reply(c, 200, "Content-Type: image/svg+xml\r\nCache-Control: public, max-age=86400\r\n",
+                    "%s", k_logo_svg);
+      return;
+    }
+
     if (mg_match(hm->uri, mg_str("/login"), NULL)) {
       if (g_state.auth_pass[0] == '\0') {
         mg_http_reply(c, 302, "Location: /\r\n", "");
@@ -2147,12 +2156,6 @@ static void fn_server(struct mg_connection *c, int ev, void *ev_data) {
         }
       }
       mg_http_reply(c, 302, "Location: /?edit=1\r\n", "");
-      return;
-    }
-
-    if (mg_match(hm->uri, mg_str("/favicon.svg"), NULL)) {
-      mg_http_reply(c, 200, "Content-Type: image/svg+xml\r\nCache-Control: public, max-age=86400\r\n",
-                    "%s", k_logo_svg);
       return;
     }
 
