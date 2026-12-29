@@ -37,16 +37,17 @@ On a jailbroken PS5, there is no user-configurable firewall (`pf`/`ipfw` is not 
 - **WebSocket & HTTP Upgrade Tunneling (`ws://` / `wss://`)**: transparently proxies `Upgrade: websocket` (and any HTTP `Upgrade` subprotocols such as `Sec-WebSocket-Protocol`) over both `/<slug>/...` and `/proxy/<port>/...` with bidirectional raw framing, `Origin` rewriting, and full TLS/authentication enforcement.
 - **Edit Mode (`/?edit=1`)**: toggle **Edit** in the Hub to add custom URLs (with optional title and icon URL, auto-discovered if omitted), edit title/slug/icon of any discovered or manual entry, **Hide / Show** entries, or open a payload's raw port directly in a new tab.
 - **Icon caching (`/icon/<slug>`)**: fetches and caches each payload's icon in memory, with an inline SVG fallback.
-- **Optional authentication (`/login`, disabled by default)**: configured via `/data/httpsense/auth.conf` or `HTTPSENSE_PASS`.
+- **First-Run Security Setup & Authentication (`/login`)**: on first launch (when neither `auth.conf` nor `HTTPSENSE_PASS` is configured), `/login` presents a setup page to either create an admin password or explicitly disable authentication after acknowledging a security warning. Also supports HTTP Basic Auth.
 - **Automatic HTTPS (TLS 1.3 built-in)**: listens on port `443` (automatically falling back to `8443` if unavailable). Loads `/data/httpsense/cert.pem` and `key.pem`, or generates a self-signed ECDSA P-256 certificate with X.509 `SubjectAlternativeName` (LAN IP, reverse DNS if available, `localhost`, `127.0.0.1`). Use `-n` or `HTTPSENSE_NO_TLS=1` for plain HTTP.
 
 ## Configuration (`/data/httpsense/`)
 - **`autodiscovery.conf`**: managed automatically (`name|host|port|base_path|title|icon_path|manual|hidden`).
-- **`auth.conf`** (optional):
+- **`auth.conf`** (managed via first-run `/login` setup or manually):
   ```ini
   user=admin
   pass=changeme
   ```
+  Or `disabled=1` to explicitly allow unauthenticated access.
 - **`cert.pem` & `key.pem`** (optional ECDSA P-256): auto-generated if missing.
 
 ## CLI Flags & Environment Variables

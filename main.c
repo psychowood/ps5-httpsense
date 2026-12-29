@@ -74,9 +74,12 @@ struct proxy_state {
   char data_dir[128];
   char discovery_path[192];
   char overrides_path[192];
+  char auth_path[192];
   char auth_user[64];
   char auth_pass[64];
   char auth_token[96];
+  int auth_configured;
+  int auth_setup_required;
   char *tls_cert;
   char *tls_key;
   int tls_enabled;
@@ -1187,6 +1190,10 @@ static void load_auth_file(const char *path) {
       snprintf(g_state.auth_user, sizeof(g_state.auth_user), "%s", v);
     } else if (strcmp(k, "pass") == 0) {
       snprintf(g_state.auth_pass, sizeof(g_state.auth_pass), "%s", v);
+      if (g_state.auth_pass[0] != '\0') g_state.auth_configured = 1;
+    } else if (strcmp(k, "disabled") == 0 && strcmp(v, "1") == 0) {
+      g_state.auth_pass[0] = '\0';
+      g_state.auth_configured = 1;
     }
   }
   fclose(fp);
@@ -1330,6 +1337,7 @@ static struct route *resolve_route(struct mg_http_message *hm, struct mg_str *st
 }
 
 static int is_authenticated(struct mg_http_message *hm) {
+  if (g_state.auth_setup_required) return 0;
   if (g_state.auth_pass[0] == '\0') return 1;
   char user[64] = {0}, pass[128] = {0};
   mg_http_creds(hm, user, sizeof(user), pass, sizeof(pass));
@@ -1400,6 +1408,132 @@ static void serve_login_page(struct mg_connection *c, int failed) {
       "<button type=submit>Sign In</button>"
       "</form></body></html>",
       failed ? "<div class=err>Invalid credentials</div>" : "", g_state.auth_user);
+}
+
+static void strip_ini_chars(char *s) {
+  char *d = s;
+  for (; *s; s++) {
+    if (*s != '\r' && *s != '\n' && *s != '=') *d++ = *s;
+  }
+  *d = '\0';
+}
+
+static void serve_setup_page(struct mg_connection *c, const char *err_msg) {
+  char err_html[320] = {0};
+  if (err_msg && err_msg[0]) {
+    size_t off = snprintf(err_html, sizeof(err_html), "<div class=err>");
+    off = append_html_escaped(err_html, sizeof(err_html), off, err_msg);
+    snprintf(err_html + off, sizeof(err_html) - off, "</div>");
+  }
+  char esc_user[128] = {0};
+  append_html_escaped(esc_user, sizeof(esc_user), 0, g_state.auth_user);
+  mg_http_reply(
+      c, err_msg ? 400 : 200,
+      "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n",
+      "<!doctype html><html><head><meta charset=utf-8>"
+      "<meta name=viewport content='width=device-width,initial-scale=1'>"
+      "<link rel=icon type=image/svg+xml href=/favicon.svg>"
+      "<title>HTTPSense - First-Run Setup</title>"
+      "<style>"
+      "*{box-sizing:border-box}"
+      "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0f19;color:#e5e7eb;"
+      "display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;padding:16px}"
+      ".card{background:#131a2a;padding:28px;border-radius:14px;width:100%%;max-width:400px;"
+      "border:1px solid #243047;box-shadow:0 16px 40px rgba(0,0,0,.45)}"
+      "h3{margin:0;font-size:20px;color:#fff}"
+      "p{margin:8px 0 16px;font-size:13px;color:#94a3b8;line-height:1.45}"
+      "input[type=text],input[type=password],button{width:100%%;padding:11px 12px;margin:6px 0;"
+      "border-radius:8px;font-size:15px}"
+      "input[type=text],input[type=password]{border:1px solid #2a3750;background:#0b101b;color:#fff}"
+      "button{background:#2563eb;border:0;color:#fff;font-weight:600;cursor:pointer;margin-top:10px}"
+      "button:hover{background:#1d4ed8}"
+      ".err{background:rgba(239,68,68,.15);border:1px solid #ef4444;color:#fca5a5;"
+      "padding:8px 10px;border-radius:8px;font-size:13px;margin-bottom:12px}"
+      ".warn{background:rgba(245,158,11,.12);border:1px solid #d97706;color:#fcd34d;"
+      "padding:10px 12px;border-radius:8px;font-size:12px;line-height:1.45;margin:14px 0 8px}"
+      ".chk{display:flex;align-items:flex-start;gap:8px;font-size:12px;color:#cbd5e1;margin:8px 0;cursor:pointer}"
+      ".chk input{margin-top:2px}"
+      ".btn-warn{background:#7f1d1d;border:1px solid #b91c1c;color:#fecaca}"
+      ".btn-warn:hover{background:#991b1b}"
+      "hr{border:0;border-top:1px solid #243047;margin:18px 0}"
+      "</style></head><body><div class=card>"
+      "<div style='display:flex;align-items:center;gap:12px;margin-bottom:8px'>"
+      "<img src=/favicon.svg alt='' width=36 height=36 style='border-radius:9px;border:1px solid #1e293b'>"
+      "<h3>HTTPSense Setup</h3></div>"
+      "<p>No authentication configuration was found. Create an admin password to protect your PS5 payloads on the network.</p>%s"
+      "<form method=post action=/login>"
+      "<input type=hidden name=action value=set>"
+      "<input type=text name=user placeholder='Username' value='%s' required>"
+      "<input type=password name=pass placeholder='New password' autofocus required>"
+      "<input type=password name=pass2 placeholder='Confirm password' required>"
+      "<button type=submit>Save Password &amp; Continue</button>"
+      "</form><hr>"
+      "<div class=warn><strong>Security Warning:</strong> PS5 has no userland firewall. "
+      "Disabling authentication exposes all discovered payloads, file managers, and console ports "
+      "to any device on your local network without a password.</div>"
+      "<form method=post action=/login>"
+      "<input type=hidden name=action value=disable>"
+      "<label class=chk><input type=checkbox name=confirm value=1 required>"
+      "<span>I understand the security risks and want to disable authentication</span></label>"
+      "<button type=submit class=btn-warn>Disable Authentication</button>"
+      "</form></div></body></html>",
+      err_html, esc_user);
+}
+
+static void handle_setup_post(struct mg_connection *c, struct mg_http_message *hm) {
+  char action[16] = {0}, user[64] = {0}, pass[64] = {0}, pass2[64] = {0}, confirm[8] = {0};
+  mg_http_get_var(&hm->body, "action", action, sizeof(action));
+  mg_http_get_var(&hm->body, "user", user, sizeof(user));
+  mg_http_get_var(&hm->body, "pass", pass, sizeof(pass));
+  mg_http_get_var(&hm->body, "pass2", pass2, sizeof(pass2));
+  mg_http_get_var(&hm->body, "confirm", confirm, sizeof(confirm));
+
+  if (strcmp(action, "disable") == 0) {
+    if (strcmp(confirm, "1") != 0) {
+      serve_setup_page(c, "Please confirm the security warning before disabling authentication.");
+      return;
+    }
+    const char *cfg = "disabled=1\n";
+    write_file_str(g_state.auth_path, cfg, strlen(cfg));
+    g_state.auth_pass[0] = '\0';
+    g_state.auth_token[0] = '\0';
+    g_state.auth_configured = 1;
+    g_state.auth_setup_required = 0;
+    log_proxy("First-run setup: authentication disabled by user");
+    mg_http_reply(c, 302, "Location: /\r\n", "");
+    return;
+  }
+
+  strip_ini_chars(user);
+  strip_ini_chars(pass);
+  strip_ini_chars(pass2);
+  if (pass[0] == '\0') {
+    serve_setup_page(c, "Password cannot be empty.");
+    return;
+  }
+  if (strcmp(pass, pass2) != 0) {
+    serve_setup_page(c, "Passwords do not match.");
+    return;
+  }
+  if (user[0] != '\0') {
+    snprintf(g_state.auth_user, sizeof(g_state.auth_user), "%s", user);
+  }
+  snprintf(g_state.auth_pass, sizeof(g_state.auth_pass), "%s", pass);
+  compute_auth_token();
+  g_state.auth_configured = 1;
+  g_state.auth_setup_required = 0;
+
+  char cfg[192];
+  int len = snprintf(cfg, sizeof(cfg), "user=%s\npass=%s\n", g_state.auth_user, g_state.auth_pass);
+  if (len > 0) write_file_str(g_state.auth_path, cfg, (size_t) len);
+  log_proxy("First-run setup: password configured for '%s'", g_state.auth_user);
+
+  mg_printf(c,
+            "HTTP/1.1 302 Found\r\n"
+            "Location: /\r\n"
+            "Set-Cookie: access_token=%s; Path=/; HttpOnly; SameSite=Lax\r\n"
+            "Content-Length: 0\r\n\r\n",
+            g_state.auth_token);
 }
 
 static void serve_index(struct mg_connection *c, int edit_mode) {
@@ -2055,6 +2189,14 @@ static void fn_server(struct mg_connection *c, int ev, void *ev_data) {
     }
 
     if (mg_match(hm->uri, mg_str("/login"), NULL)) {
+      if (g_state.auth_setup_required) {
+        if (mg_match(hm->method, mg_str("POST"), NULL)) {
+          handle_setup_post(c, hm);
+        } else {
+          serve_setup_page(c, NULL);
+        }
+        return;
+      }
       if (g_state.auth_pass[0] == '\0') {
         mg_http_reply(c, 302, "Location: /\r\n", "");
         return;
@@ -2349,7 +2491,8 @@ int main(int argc, char **argv) {
     if (plen > 0) write_file_str(pid_path, pid_buf, (size_t) plen);
   }
 
-  load_auth_file(auth_path);
+  snprintf(g_state.auth_path, sizeof(g_state.auth_path), "%s", auth_path);
+  load_auth_file(g_state.auth_path);
 
   if (!g_state.no_tls) {
     g_state.tls_cert = read_file_alloc(cert_path);
@@ -2370,8 +2513,16 @@ int main(int argc, char **argv) {
 
   const char *env_user = getenv("HTTPSENSE_USER");
   const char *env_pass = getenv("HTTPSENSE_PASS");
+  const char *env_no_auth = getenv("HTTPSENSE_NO_AUTH");
   if (env_user && env_user[0]) snprintf(g_state.auth_user, sizeof(g_state.auth_user), "%s", env_user);
-  if (env_pass && env_pass[0]) snprintf(g_state.auth_pass, sizeof(g_state.auth_pass), "%s", env_pass);
+  if (env_pass && env_pass[0]) {
+    snprintf(g_state.auth_pass, sizeof(g_state.auth_pass), "%s", env_pass);
+    g_state.auth_configured = 1;
+  } else if (env_no_auth && strcmp(env_no_auth, "1") == 0) {
+    g_state.auth_pass[0] = '\0';
+    g_state.auth_configured = 1;
+  }
+  g_state.auth_setup_required = !g_state.auth_configured;
   compute_auth_token();
 
   struct mg_mgr mgr;

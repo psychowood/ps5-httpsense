@@ -282,6 +282,7 @@ class TestHTTPSenseCore(unittest.TestCase):
         cls.listen_port = free_port()
         env = os.environ.copy()
         env["HTTPSENSE_SCAN_RANGE"] = f"{min(ports)}-{max(ports)}"
+        env["HTTPSENSE_NO_AUTH"] = "1"
         cls.proc = subprocess.Popen(
             [BIN_PATH, "-d", cls.tmpdir.name, "-l", f"http://127.0.0.1:{cls.listen_port}"],
             env=env,
@@ -566,6 +567,7 @@ class TestHTTPSenseWebSocket(unittest.TestCase):
         cls.listen_port = free_port()
         env = os.environ.copy()
         env["HTTPSENSE_SCAN_RANGE"] = f"{cls.ws_port}-{cls.ws_port}"
+        env["HTTPSENSE_NO_AUTH"] = "1"
         cls.proc = subprocess.Popen(
             [BIN_PATH, "-d", cls.tmpdir.name, "-l", f"http://127.0.0.1:{cls.listen_port}"],
             env=env,
@@ -629,6 +631,115 @@ class TestHTTPSenseWebSocket(unittest.TestCase):
         self.assertEqual(data.decode(), "/tty||cmd")
         _ws_write_frame(sock, 8, b"", mask=True)
         sock.close()
+
+
+class TestHTTPSenseFirstRunSetup(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.path.exists(BIN_PATH):
+            subprocess.run(["make", "-C", ROOT_DIR, "host"], check=True)
+
+    def _start_fresh(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        port = free_port()
+        env = os.environ.copy()
+        env["HTTPSENSE_SCAN_RANGE"] = "1-1"
+        env.pop("HTTPSENSE_PASS", None)
+        env.pop("HTTPSENSE_NO_AUTH", None)
+        proc = subprocess.Popen(
+            [BIN_PATH, "-d", tmpdir.name, "-n", "-l", f"http://127.0.0.1:{port}"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        base = f"http://127.0.0.1:{port}"
+        opener = make_opener(tls=False)
+        deadline = time.time() + 4.0
+        while time.time() < deadline:
+            try:
+                opener.open(f"{base}/favicon.svg", timeout=1).read()
+                break
+            except Exception:
+                time.sleep(0.1)
+        return tmpdir, proc, base, opener
+
+    def test_first_run_setup_create_password(self):
+        tmpdir, proc, base, opener = self._start_fresh()
+        try:
+            # Before setup: HTML requests redirect to /login, API returns 401
+            req = urllib.request.Request(f"{base}/", headers={"Accept": "text/html"})
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(req, timeout=2)
+            self.assertEqual(ctx.exception.code, 302)
+            self.assertEqual(ctx.exception.headers.get("Location"), "/login")
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(f"{base}/", timeout=2)
+            self.assertEqual(ctx.exception.code, 401)
+
+            setup_html = opener.open(f"{base}/login", timeout=2).read().decode()
+            self.assertIn("HTTPSense Setup", setup_html)
+            self.assertIn("Security Warning", setup_html)
+
+            # Mismatched passwords -> 400
+            bad = urllib.parse.urlencode(
+                {"action": "set", "user": "gg", "pass": "abc", "pass2": "xyz"}
+            ).encode()
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(urllib.request.Request(f"{base}/login", data=bad), timeout=2)
+            self.assertEqual(ctx.exception.code, 400)
+            self.assertIn("Passwords do not match", ctx.exception.read().decode())
+
+            # Disable without confirmation -> 400
+            no_chk = urllib.parse.urlencode({"action": "disable"}).encode()
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(urllib.request.Request(f"{base}/login", data=no_chk), timeout=2)
+            self.assertEqual(ctx.exception.code, 400)
+
+            # Valid password creation -> 302 to / + cookie + auth.conf written
+            good = urllib.parse.urlencode(
+                {"action": "set", "user": "gg", "pass": "newpass123", "pass2": "newpass123"}
+            ).encode()
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(urllib.request.Request(f"{base}/login", data=good), timeout=2)
+            self.assertEqual(ctx.exception.code, 302)
+            self.assertEqual(ctx.exception.headers.get("Location"), "/")
+            cookie_val = ctx.exception.headers.get("Set-Cookie", "").split(";", 1)[0]
+            self.assertIn("access_token=", cookie_val)
+
+            with open(os.path.join(tmpdir.name, "auth.conf"), "r") as f:
+                cfg = f.read()
+            self.assertIn("user=gg", cfg)
+            self.assertIn("pass=newpass123", cfg)
+
+            hub = opener.open(
+                urllib.request.Request(f"{base}/", headers={"Cookie": cookie_val}),
+                timeout=2,
+            ).read().decode()
+            self.assertIn("HTTPSense", hub)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=3)
+            tmpdir.cleanup()
+
+    def test_first_run_setup_disable_auth_with_confirmation(self):
+        tmpdir, proc, base, opener = self._start_fresh()
+        try:
+            dis = urllib.parse.urlencode({"action": "disable", "confirm": "1"}).encode()
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(urllib.request.Request(f"{base}/login", data=dis), timeout=2)
+            self.assertEqual(ctx.exception.code, 302)
+            self.assertEqual(ctx.exception.headers.get("Location"), "/")
+
+            with open(os.path.join(tmpdir.name, "auth.conf"), "r") as f:
+                self.assertIn("disabled=1", f.read())
+
+            hub = opener.open(f"{base}/", timeout=2).read().decode()
+            self.assertIn("HTTPSense", hub)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=3)
+            tmpdir.cleanup()
 
 
 if __name__ == "__main__":
