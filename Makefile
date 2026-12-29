@@ -5,12 +5,15 @@ PS5_HOST ?= 192.168.1.140
 CFLAGS_COMMON = -Os -Wall -Wextra -DMG_ARCH=MG_ARCH_UNIX -DMG_TLS=MG_TLS_BUILTIN
 SRCS = main.c mongoose.c
 
-.PHONY: all host ps5 docker-image docker-build deploy clean
+.PHONY: all host ps5 test docker-image docker-build deploy clean
 
 all: host
 
 host: $(SRCS)
 	gcc $(CFLAGS_COMMON) -Wno-unused-parameter $(SRCS) -o httpsense-host
+
+test: host
+	python3 -m unittest discover -s tests -v
 
 ps5: $(SRCS)
 	$(PS5_PAYLOAD_SDK)/bin/prospero-clang $(CFLAGS_COMMON) -Wno-unused-parameter $(SRCS) -o httpsense.elf

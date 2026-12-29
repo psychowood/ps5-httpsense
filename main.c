@@ -2087,7 +2087,9 @@ static void fn_server(struct mg_connection *c, int ev, void *ev_data) {
       run_autodiscovery();
       char next_url[64] = "/";
       mg_http_get_var(&hm->query, "next", next_url, sizeof(next_url));
-      if (next_url[0] != '/') snprintf(next_url, sizeof(next_url), "/");
+      if (next_url[0] != '/' || next_url[1] == '/') {
+        snprintf(next_url, sizeof(next_url), "/");
+      }
       mg_printf(c, "HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n", next_url);
       return;
     }

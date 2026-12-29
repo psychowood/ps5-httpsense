@@ -3,3 +3,5 @@ httpsense.elf
 *.o
 *.elf
 *.bin
+__pycache__/
+*.pyc
