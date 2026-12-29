@@ -742,5 +742,159 @@ class TestHTTPSenseFirstRunSetup(unittest.TestCase):
             tmpdir.cleanup()
 
 
+class TestHTTPSenseAnnounce(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.path.exists(BIN_PATH):
+            subprocess.run(["make", "-C", ROOT_DIR, "host"], check=True)
+        cls.tmpdir = tempfile.TemporaryDirectory()
+        cls.listen_port = free_port()
+        cls.ann_port = free_port()
+        env = os.environ.copy()
+        env["HTTPSENSE_SCAN_RANGE"] = "1-1"
+        env["HTTPSENSE_PASS"] = "s3cr3t!"
+        env["HTTPSENSE_ANNOUNCE_LISTEN"] = f"http://127.0.0.1:{cls.ann_port}"
+        cls.proc = subprocess.Popen(
+            [BIN_PATH, "-d", cls.tmpdir.name, "-l", f"http://127.0.0.1:{cls.listen_port}"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        cls.opener = make_opener(tls=True)
+        cls.plain_opener = make_opener(tls=False)
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            try:
+                cls.opener.open(f"https://127.0.0.1:{cls.listen_port}/favicon.svg", timeout=1).read()
+                break
+            except Exception:
+                time.sleep(0.1)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(timeout=3)
+        cls.tmpdir.cleanup()
+
+    def _post_announce(self, payload, use_tls=False):
+        url = (
+            f"https://127.0.0.1:{self.listen_port}/api/announce"
+            if use_tls
+            else f"http://127.0.0.1:{self.ann_port}/api/announce"
+        )
+        opener = self.opener if use_tls else self.plain_opener
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        return opener.open(req, timeout=3)
+
+    def test_announce_rejects_mismatched_callback_port_and_bad_challenge(self):
+        # Mismatched callback port -> 400
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._post_announce({
+                "announce_version": 1,
+                "port": 9025,
+                "callback_url": "http://127.0.0.1:9026/.well-known/httpsense-announce",
+                "name": "spoof",
+            })
+        self.assertEqual(ctx.exception.code, 400)
+
+        # Non-loopback callback host -> 400
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._post_announce({
+                "announce_version": 1,
+                "port": 9025,
+                "callback_url": "http://192.168.1.50:9025/.well-known/httpsense-announce",
+                "name": "spoof",
+            })
+        self.assertEqual(ctx.exception.code, 400)
+
+        # Server on port returns wrong challenge -> 403
+        class BadChal(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({
+                    "announce_version": 1,
+                    "port": self.server.server_address[1],
+                    "challenge": "wrong",
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        srv, bad_port = start_mock_server(BadChal)
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._post_announce({
+                    "announce_version": 1,
+                    "port": bad_port,
+                    "callback_url": f"http://127.0.0.1:{bad_port}/.well-known/httpsense-announce",
+                    "name": "badchal",
+                })
+            self.assertEqual(ctx.exception.code, 403)
+        finally:
+            srv.shutdown()
+
+    def test_announce_verified_callback_registers_and_proxies(self):
+        class GoodApp(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                if parsed.path == "/.well-known/httpsense-announce":
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    chal = qs.get("challenge", [""])[0]
+                    body = json.dumps({
+                        "announce_version": 1,
+                        "port": self.server.server_address[1],
+                        "challenge": chal,
+                        "name": "dump-forge",
+                        "title": "Dump Forge",
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    body = b"<html><title>Dump Forge</title><body>ready</body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        srv, app_port = start_mock_server(GoodApp)
+        try:
+            resp = json.loads(self._post_announce({
+                "announce_version": 1,
+                "port": app_port,
+                "callback_url": f"http://127.0.0.1:{app_port}/.well-known/httpsense-announce",
+                "name": "dump-forge",
+                "title": "Dump Forge",
+            }).read().decode())
+            self.assertTrue(resp["ok"])
+            self.assertEqual(resp["slug"], "dump-forge")
+            self.assertEqual(resp["url"], "/dump-forge/")
+
+            # Verify proxied access works (with Basic auth since HTTPSENSE_PASS is set)
+            tok = base64.b64encode(b"admin:s3cr3t!").decode()
+            req = urllib.request.Request(
+                f"https://127.0.0.1:{self.listen_port}/dump-forge/",
+                headers={"Authorization": f"Basic {tok}"},
+            )
+            page = self.opener.open(req, timeout=2).read().decode()
+            self.assertIn("Dump Forge", page)
+        finally:
+            srv.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

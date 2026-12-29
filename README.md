@@ -14,8 +14,7 @@ On a jailbroken PS5, there is no user-configurable firewall (`pf`/`ipfw` is not 
 
 **Long-term goal:** payloads should bind exclusively to **`127.0.0.1` (`localhost`)** instead of `0.0.0.0`, minimizing open LAN ports and making **HTTPSense the single authenticated HTTPS entry point** on the console.
 
-## Roadmap
-- **Push-to-Proxy Announcement (`POST /api/announce`)**: allow payloads to self-register at startup via a structured announcement payload (`name`, `title`, `version`, `description`, `icon`, `port`, `base_path`) to populate the Hub automatically without relying solely on port scanning.
+- **Push-to-Proxy Announcement (`POST /api/announce`)**: payloads can self-register at startup using `announce_version: 1` and a mandatory same-port loopback callback challenge (`GET /.well-known/httpsense-announce?challenge=...`). Includes a standalone C client helper ([`client/httpsense_announce.h`](client/httpsense_announce.h), [`client/httpsense_announce.c`](client/httpsense_announce.c)) and full specification in [`docs/ANNOUNCE_PROTOCOL.md`](docs/ANNOUNCE_PROTOCOL.md).
 
 ## Screenshots
 
@@ -58,6 +57,8 @@ On a jailbroken PS5, there is no user-configurable firewall (`pf`/`ipfw` is not 
 - `-C <path>` / `-K <path>`: TLS certificate and key paths
 - `-n` / `HTTPSENSE_NO_TLS=1`: disable HTTPS and serve plain HTTP
 - `HTTPSENSE_SCAN_RANGE`: port scan range (default `1024-10000`)
+- `HTTPSENSE_ANNOUNCE_LISTEN`: loopback-only plain-HTTP announce listener (default `http://127.0.0.1:444` when TLS is active; set `none` to disable)
+- `HTTPSENSE_NO_AUTH=1`: bypass first-run setup and disable authentication (for automated testing)
 
 ## Build & Deploy
 ```bash

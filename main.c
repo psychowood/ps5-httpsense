@@ -71,6 +71,7 @@ struct proxy_state {
   int override_count;
   char listen_url[128];
   int listen_port;
+  int announce_port;
   char data_dir[128];
   char discovery_path[192];
   char overrides_path[192];
@@ -233,7 +234,8 @@ static int parse_listen_port(const char *url) {
 
 static int is_self_route(const char *name, const char *host, int port) {
   if (strcmp(name, "httpsense") == 0 || strcmp(name, "ps5-proxy") == 0) return 1;
-  if (g_state.listen_port > 0 && port == g_state.listen_port &&
+  if (((g_state.listen_port > 0 && port == g_state.listen_port) ||
+       (g_state.announce_port > 0 && port == g_state.announce_port)) &&
       (strcmp(host, "127.0.0.1") == 0 || strcmp(host, "localhost") == 0 ||
        strcmp(host, "0.0.0.0") == 0)) {
     return 1;
@@ -242,7 +244,9 @@ static int is_self_route(const char *name, const char *host, int port) {
 }
 
 static int is_excluded_port(int port) {
-  if (port == g_state.listen_port) return 1;
+  if (port == g_state.listen_port || (g_state.announce_port > 0 && port == g_state.announce_port)) {
+    return 1;
+  }
   /* Known non-HTTP/system/loader ports on PS5 */
   switch (port) {
     case 21:
@@ -2174,6 +2178,250 @@ static void handle_edit_route(struct mg_connection *c, struct mg_http_message *h
   mg_http_reply(c, 302, "Location: /?edit=1\r\n", "");
 }
 
+static int is_loopback_peer(const struct mg_connection *c) {
+  if (!c->rem.is_ip6) {
+    return c->rem.addr.ip[0] == 127;
+  }
+  static const uint8_t lo6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+  return memcmp(c->rem.addr.ip, lo6, 16) == 0;
+}
+
+static int parse_loopback_callback_url(const char *url, int expected_port,
+                                       char *path_out, size_t path_cap) {
+  if (!url || strncmp(url, "http://", 7) != 0) return 0;
+  const char *hp = url + 7;
+  const char *slash = strchr(hp, '/');
+  size_t hp_len = slash ? (size_t) (slash - hp) : strlen(hp);
+  if (hp_len == 0 || hp_len >= 96) return 0;
+
+  char hostport[96];
+  memcpy(hostport, hp, hp_len);
+  hostport[hp_len] = '\0';
+
+  char *colon = strchr(hostport, ':');
+  if (!colon) return 0; /* Explicit port matching expected_port is mandatory */
+  *colon = '\0';
+  int url_port = atoi(colon + 1);
+  if (url_port != expected_port) return 0;
+  if (strcmp(hostport, "127.0.0.1") != 0 && strcmp(hostport, "localhost") != 0) return 0;
+
+  const char *p = slash ? slash : "/";
+  if (strlen(p) >= path_cap) return 0;
+  for (const char *q = p; *q; q++) {
+    if (*q == '\r' || *q == '\n' || *q == ' ' || *q == '\t') return 0;
+  }
+  snprintf(path_out, path_cap, "%s", p);
+  return 1;
+}
+
+static int verify_announce_callback(int port, const char *cb_path,
+                                    char *cb_name, size_t cb_name_cap,
+                                    char *cb_title, size_t cb_title_cap,
+                                    char *cb_base, size_t cb_base_cap,
+                                    char *cb_icon, size_t cb_icon_cap) {
+  uint8_t rnd[16];
+  mg_random(rnd, sizeof(rnd));
+  char challenge[33];
+  for (int i = 0; i < 16; i++) {
+    snprintf(challenge + i * 2, 3, "%02x", rnd[i]);
+  }
+  challenge[32] = '\0';
+
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return 0;
+
+  struct timeval tv;
+  tv.tv_sec = 0;
+  tv.tv_usec = 800000;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+  struct sockaddr_in sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sin_family = AF_INET;
+  sa.sin_port = htons((uint16_t) port);
+  sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+  if (connect(fd, (struct sockaddr *) &sa, sizeof(sa)) != 0) {
+    close(fd);
+    return 0;
+  }
+
+  const char *sep = strchr(cb_path, '?') ? "&" : "?";
+  char req[384];
+  int req_len = snprintf(
+      req, sizeof(req),
+      "GET %s%schallenge=%s HTTP/1.1\r\n"
+      "Host: 127.0.0.1:%d\r\n"
+      "Connection: close\r\n\r\n",
+      cb_path, sep, challenge, port);
+  if (req_len <= 0 || send(fd, req, (size_t) req_len, MSG_NOSIGNAL) <= 0) {
+    close(fd);
+    return 0;
+  }
+
+  char buf[4096];
+  size_t total = 0;
+  while (total + 1 < sizeof(buf)) {
+    ssize_t n = recv(fd, buf + total, sizeof(buf) - 1 - total, 0);
+    if (n <= 0) break;
+    total += (size_t) n;
+  }
+  close(fd);
+  buf[total] = '\0';
+
+  if (strncmp(buf, "HTTP/1.", 7) != 0) return 0;
+  const char *sp = strchr(buf, ' ');
+  if (!sp || atoi(sp + 1) != 200) return 0;
+  const char *hdr_end = strstr(buf, "\r\n\r\n");
+  if (!hdr_end) return 0;
+  const char *body_ptr = hdr_end + 4;
+  struct mg_str json = mg_str(body_ptr);
+
+  long cb_ver = mg_json_get_long(json, "$.announce_version", 0);
+  long cb_port = mg_json_get_long(json, "$.port", 0);
+  char *cb_chal = mg_json_get_str(json, "$.challenge");
+  int ok = (cb_ver == 1 && cb_port == port && cb_chal && strcmp(cb_chal, challenge) == 0);
+  free(cb_chal);
+  if (!ok) return 0;
+
+  char *s_name = mg_json_get_str(json, "$.name");
+  if (s_name) {
+    if (s_name[0]) snprintf(cb_name, cb_name_cap, "%s", s_name);
+    free(s_name);
+  }
+  char *s_title = mg_json_get_str(json, "$.title");
+  if (s_title) {
+    if (s_title[0]) snprintf(cb_title, cb_title_cap, "%s", s_title);
+    free(s_title);
+  }
+  char *s_base = mg_json_get_str(json, "$.base_path");
+  if (s_base) {
+    if (s_base[0]) snprintf(cb_base, cb_base_cap, "%s", s_base);
+    free(s_base);
+  }
+  char *s_icon = mg_json_get_str(json, "$.icon");
+  if (s_icon) {
+    if (s_icon[0]) snprintf(cb_icon, cb_icon_cap, "%s", s_icon);
+    free(s_icon);
+  }
+  return 1;
+}
+
+static void handle_announce(struct mg_connection *c, struct mg_http_message *hm) {
+  if (!is_loopback_peer(c)) {
+    mg_http_reply(c, 403, "Content-Type: application/json\r\n",
+                  "{\"ok\":false,\"error\":\"announce allowed from loopback only\"}\n");
+    return;
+  }
+
+  struct mg_str body = hm->body;
+  long ver = mg_json_get_long(body, "$.announce_version", 0);
+  long port_l = mg_json_get_long(body, "$.port", 0);
+  char *cb_url = mg_json_get_str(body, "$.callback_url");
+
+  if (ver != 1 || port_l < 1 || port_l > 65535 || !cb_url) {
+    free(cb_url);
+    mg_http_reply(c, 400, "Content-Type: application/json\r\n",
+                  "{\"ok\":false,\"error\":\"require announce_version=1, valid port, and callback_url\"}\n");
+    return;
+  }
+
+  int port = (int) port_l;
+  if (is_excluded_port(port)) {
+    free(cb_url);
+    mg_http_reply(c, 400, "Content-Type: application/json\r\n",
+                  "{\"ok\":false,\"error\":\"port is reserved or excluded\"}\n");
+    return;
+  }
+
+  char cb_path[192] = {0};
+  int url_ok = parse_loopback_callback_url(cb_url, port, cb_path, sizeof(cb_path));
+  free(cb_url);
+  if (!url_ok) {
+    mg_http_reply(c, 400, "Content-Type: application/json\r\n",
+                  "{\"ok\":false,\"error\":\"callback_url must be http://127.0.0.1:<port>/...\"}\n");
+    return;
+  }
+
+  char name[MAX_NAME_LEN] = {0};
+  char title[MAX_TITLE_LEN] = {0};
+  char base_path[64] = "/";
+  char icon[MAX_ICON_PATH_LEN] = {0};
+
+  char *j_name = mg_json_get_str(body, "$.name");
+  char *j_title = mg_json_get_str(body, "$.title");
+  char *j_base = mg_json_get_str(body, "$.base_path");
+  char *j_icon = mg_json_get_str(body, "$.icon");
+  if (j_name) { snprintf(name, sizeof(name), "%s", j_name); free(j_name); }
+  if (j_title) { snprintf(title, sizeof(title), "%s", j_title); free(j_title); }
+  if (j_base) {
+    if (j_base[0] == '/') snprintf(base_path, sizeof(base_path), "%s", j_base);
+    free(j_base);
+  }
+  if (j_icon) { snprintf(icon, sizeof(icon), "%s", j_icon); free(j_icon); }
+
+  if (!verify_announce_callback(port, cb_path, name, sizeof(name), title, sizeof(title),
+                                base_path, sizeof(base_path), icon, sizeof(icon))) {
+    log_proxy("Rejected /api/announce on port %d (callback verification failed)", port);
+    mg_http_reply(c, 403, "Content-Type: application/json\r\n",
+                  "{\"ok\":false,\"error\":\"callback verification failed\"}\n");
+    return;
+  }
+
+  sanitize_field(title);
+  sanitize_field(base_path);
+  sanitize_field(icon);
+  if (base_path[0] != '/') snprintf(base_path, sizeof(base_path), "/");
+
+  char slug[MAX_NAME_LEN] = {0};
+  make_slug(name[0] ? name : (title[0] ? title : "app"), port, slug, sizeof(slug));
+  if (is_self_route(slug, "127.0.0.1", port)) {
+    mg_http_reply(c, 400, "Content-Type: application/json\r\n",
+                  "{\"ok\":false,\"error\":\"reserved route name\"}\n");
+    return;
+  }
+  if (!title[0]) snprintf(title, sizeof(title), "%s", slug);
+
+  struct route *existing = find_discovered_by_addr("127.0.0.1", port);
+  if (!existing && g_state.discovered_count < MAX_ROUTES) {
+    existing = &g_state.discovered[g_state.discovered_count++];
+  }
+  if (!existing) {
+    mg_http_reply(c, 507, "Content-Type: application/json\r\n",
+                  "{\"ok\":false,\"error\":\"route table full\"}\n");
+    return;
+  }
+  memset(existing, 0, sizeof(*existing));
+  snprintf(existing->name, MAX_NAME_LEN, "%s", slug);
+  snprintf(existing->host, MAX_HOST_LEN, "127.0.0.1");
+  existing->port = port;
+  snprintf(existing->base_path, sizeof(existing->base_path), "%s", base_path);
+  snprintf(existing->title, MAX_TITLE_LEN, "%s", title);
+  snprintf(existing->icon_path, MAX_ICON_PATH_LEN, "%s", icon);
+
+  save_discovery_file();
+  rebuild_effective_routes();
+  log_proxy("Announced /%s/ -> 127.0.0.1:%d (verified)", slug, port);
+
+  mg_http_reply(c, 200, "Content-Type: application/json\r\n",
+                "{\"ok\":true,\"slug\":\"%s\",\"port\":%d,\"url\":\"/%s/\"}\n",
+                slug, port, slug);
+}
+
+static void fn_announce_server(struct mg_connection *c, int ev, void *ev_data) {
+  if (ev == MG_EV_HTTP_MSG) {
+    struct mg_http_message *hm = (struct mg_http_message *) ev_data;
+    if (mg_match(hm->uri, mg_str("/api/announce"), NULL) &&
+        mg_match(hm->method, mg_str("POST"), NULL)) {
+      handle_announce(c, hm);
+    } else {
+      mg_http_reply(c, 404, "Content-Type: application/json\r\n",
+                    "{\"ok\":false,\"error\":\"announce endpoint only\"}\n");
+    }
+  }
+}
+
 static void fn_server(struct mg_connection *c, int ev, void *ev_data) {
   if (ev == MG_EV_ACCEPT && g_state.tls_enabled) {
     struct mg_tls_opts opts = {.cert = mg_str(g_state.tls_cert),
@@ -2225,6 +2473,12 @@ static void fn_server(struct mg_connection *c, int ev, void *ev_data) {
       mg_http_reply(c, 302,
                     "Location: /login\r\nSet-Cookie: access_token=; Path=/; Max-Age=0\r\n",
                     "");
+      return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/announce"), NULL) &&
+        mg_match(hm->method, mg_str("POST"), NULL)) {
+      handle_announce(c, hm);
       return;
     }
 
@@ -2546,6 +2800,22 @@ int main(int argc, char **argv) {
   }
 
   g_state.listen_port = parse_listen_port(g_state.listen_url);
+  {
+    const char *ann_listen = getenv("HTTPSENSE_ANNOUNCE_LISTEN");
+    char ann_buf[128] = {0};
+    if (!ann_listen && g_state.tls_enabled) {
+      ann_listen = "http://127.0.0.1:444";
+    }
+    if (ann_listen && ann_listen[0] && strcmp(ann_listen, "none") != 0) {
+      snprintf(ann_buf, sizeof(ann_buf), "%s", ann_listen);
+      if (mg_http_listen(&mgr, ann_buf, fn_announce_server, NULL)) {
+        g_state.announce_port = parse_listen_port(ann_buf);
+        log_proxy("Announce HTTP listener on %s (loopback only)", ann_buf);
+      } else {
+        log_proxy("Announce HTTP listener failed on %s", ann_buf);
+      }
+    }
+  }
   {
     uint8_t ip4[4] = {0};
     char rdns[128] = {0};
