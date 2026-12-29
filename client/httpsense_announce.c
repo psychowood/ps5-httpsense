@@ -1,6 +1,6 @@
 /*
  * Standalone HTTPSense Push-to-Proxy client helper (POSIX / OrbisOS compatible).
- * License: GPL-2.0-only
+ * SPDX-License-Identifier: MIT
  */
 
 #include "httpsense_announce.h"

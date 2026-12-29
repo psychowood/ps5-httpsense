@@ -1,3 +1,8 @@
+/*
+ * Standalone HTTPSense Push-to-Proxy client helper (POSIX / OrbisOS compatible).
+ * SPDX-License-Identifier: MIT
+ */
+
 #ifndef HTTPSENSE_ANNOUNCE_H
 #define HTTPSENSE_ANNOUNCE_H
 

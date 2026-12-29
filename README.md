@@ -85,5 +85,6 @@ GitHub Actions ([`.github/workflows/ci-release.yml`](.github/workflows/ci-releas
 ## License
 `HTTPSense` is licensed under the **GNU General Public License v2.0 only (`GPL-2.0-only`)** — see [LICENSE](LICENSE).
 
+- The standalone client helper ([`client/httpsense_announce.h`](client/httpsense_announce.h) and [`client/httpsense_announce.c`](client/httpsense_announce.c)) is separately licensed under **MIT** (`SPDX-License-Identifier: MIT`) so any PS5 payload can vendor it without license conflicts.
 - Built with [Mongoose](https://github.com/cesanta/mongoose) (`GPL-2.0-only` or commercial).
 - Cross-compiled for PS5 using [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk).

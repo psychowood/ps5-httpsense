@@ -67,7 +67,7 @@ Your payload must respond with `200 OK` (`Content-Type: application/json`):
 
 ## C Payload Integration (`client/httpsense_announce.c`)
 
-Copy [`client/httpsense_announce.h`](../client/httpsense_announce.h) and [`client/httpsense_announce.c`](../client/httpsense_announce.c) into your payload repository. They use only standard POSIX sockets (no OpenSSL, no `memmem`, `MSG_NOSIGNAL` safe) and compile cleanly with `ps5-payload-sdk`.
+Copy [`client/httpsense_announce.h`](../client/httpsense_announce.h) and [`client/httpsense_announce.c`](../client/httpsense_announce.c) into your payload repository (both files are **MIT-licensed** so they can be vendored into any payload regardless of its license). They use only standard POSIX sockets (no OpenSSL, no `memmem`, `MSG_NOSIGNAL` safe) and compile cleanly with `ps5-payload-sdk`.
 
 1. **In your payload's HTTP request handler**, answer `GET /.well-known/httpsense-announce`:
    ```c
