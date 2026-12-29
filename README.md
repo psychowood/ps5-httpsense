@@ -76,6 +76,12 @@ https://raw.githubusercontent.com/psychowood/ps5-httpsense/main/payloads.json
 ```
 *(Update `checksum` in `payloads.json` when publishing a new `httpsense.elf` release.)*
 
+## CI & Releases
+GitHub Actions ([`.github/workflows/ci-release.yml`](.github/workflows/ci-release.yml)) automatically:
+1. Builds `httpsense-host` and runs `make test` on every push and pull request.
+2. Cross-compiles `httpsense.elf` and `client/httpsense_announce.c` using `Dockerfile.sdk` (`ps5-payload-sdk`).
+3. Publishes a GitHub Release with `httpsense.elf` and `httpsense.elf.sha256` whenever a `v*` tag is pushed.
+
 ## License
 `HTTPSense` is licensed under the **GNU General Public License v2.0 only (`GPL-2.0-only`)** — see [LICENSE](LICENSE).
 

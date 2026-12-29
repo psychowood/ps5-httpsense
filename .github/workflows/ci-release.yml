@@ -1,0 +1,71 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build host binary and run test suite
+        run: |
+          make host
+          make test
+
+  build-ps5:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build PS5 SDK Docker image
+        run: make docker-image
+
+      - name: Cross-compile httpsense.elf and client helper for PS5
+        run: |
+          make docker-build
+          docker run --rm -v "$PWD:/src" -w /src ps5-payload-sdk:latest \
+            /opt/ps5-payload-sdk/bin/prospero-clang -Os -Wall -Wextra -c client/httpsense_announce.c -o /tmp/httpsense_announce.o
+          sha256sum httpsense.elf > httpsense.elf.sha256
+          cat httpsense.elf.sha256
+
+      - name: Upload PS5 build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: httpsense-ps5
+          path: |
+            httpsense.elf
+            httpsense.elf.sha256
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-ps5
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download PS5 build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: httpsense-ps5
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            httpsense.elf
+            httpsense.elf.sha256
+          generate_release_notes: true
+          body_path: ""
