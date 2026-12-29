@@ -63,7 +63,7 @@ On a jailbroken PS5, there is no user-configurable firewall (`pf`/`ipfw` is not 
 ## Build & Deploy
 ```bash
 make host          # Linux test binary (httpsense-host)
-make test          # Run functional & security test suite
+make test          # Run functional, security, WebSocket, setup, and dummy-payload tests
 make docker-image  # Build ps5-payload-sdk Docker image (once)
 make docker-build  # Build httpsense.elf for PS5
 make deploy PS5_HOST=192.168.1.140
