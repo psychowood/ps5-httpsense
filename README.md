@@ -67,6 +67,13 @@ make docker-build  # Build httpsense.elf for PS5
 make deploy PS5_HOST=192.168.1.140
 ```
 
+## Payload Manager Custom Repository
+Add this repository URL in PS5 Payload Manager (*Sources → Add Source*):
+```text
+https://raw.githubusercontent.com/psychowood/ps5-httpsense/main/payloads.json
+```
+*(Update `checksum` in `payloads.json` when publishing a new `httpsense.elf` release.)*
+
 ## License
 `HTTPSense` is licensed under the **GNU General Public License v2.0 only (`GPL-2.0-only`)** — see [LICENSE](LICENSE).
 

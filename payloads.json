@@ -1,0 +1,20 @@
+{
+  "name": "HTTPSense Repository",
+  "icons_url": "icons.json",
+  "payloads": [
+    {
+      "id": "httpsense",
+      "name": "HTTPSense",
+      "filename": "httpsense.elf",
+      "url": "https://github.com/psychowood/ps5-httpsense/releases/latest/download/httpsense.elf",
+      "description": "Minimal HTTP/HTTPS reverse proxy and auto-discovery hub for PS5",
+      "version": "v0.1.0",
+      "last_update": "2026-12-29",
+      "category": "Networking",
+      "checksum": "8a8c876d28f73e22ed4bef0f43d5ce99d260e3b7edf6ce380f851245fa2b6f24",
+      "author": "psychowood",
+      "icon_key": "httpsense",
+      "source": "https://github.com/psychowood/ps5-httpsense"
+    }
+  ]
+}
