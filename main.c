@@ -93,6 +93,7 @@ struct backend_ctx {
   struct mg_connection *client;
   char target_name[MAX_NAME_LEN];
   int sent_cookie;
+  int is_upgrade;
 };
 
 struct icon_fetch_ctx {
@@ -1836,12 +1837,22 @@ static void forward_request(struct mg_connection *c, struct mg_http_message *hm,
   char addr[96];
   snprintf(addr, sizeof(addr), "tcp://%s:%d", r->host, r->port);
 
+  struct mg_str *hdr_upgrade = mg_http_get_header(hm, "Upgrade");
+  struct mg_str *hdr_conn = mg_http_get_header(hm, "Connection");
+  int is_upgrade = (hdr_upgrade != NULL && hdr_upgrade->len > 0) ||
+                   (hdr_conn != NULL &&
+                    ci_find(hdr_conn->buf, hdr_conn->len, "upgrade") != NULL);
+
   struct backend_ctx *ctx = calloc(1, sizeof(*ctx));
   if (!ctx) {
     mg_http_reply(c, 500, "", "Out of memory\n");
     return;
   }
   ctx->client = c;
+  ctx->is_upgrade = is_upgrade;
+  if (is_upgrade) {
+    ctx->sent_cookie = 1;
+  }
   snprintf(ctx->target_name, sizeof(ctx->target_name), "%s", r->name);
 
   struct mg_connection *bc = mg_connect(c->mgr, addr, fn_backend, ctx);
@@ -1851,6 +1862,11 @@ static void forward_request(struct mg_connection *c, struct mg_http_message *hm,
     return;
   }
   c->fn_data = bc;
+  if (is_upgrade) {
+    /* Switch client connection from HTTP parser to raw bidirectional tunnel */
+    c->pfn = NULL;
+    c->pfn_data = NULL;
+  }
 
   /* Prepend base_path if route has a non-root base_path */
   const char *bp = (r->base_path[0] && strcmp(r->base_path, "/") != 0) ? r->base_path : "";
@@ -1864,13 +1880,20 @@ static void forward_request(struct mg_connection *c, struct mg_http_message *hm,
               (int) hm->method.len, hm->method.buf,
               bp, (int) stripped_uri.len, stripped_uri.buf);
   }
-  mg_printf(bc, "Host: %s:%d\r\nConnection: close\r\n", r->host, r->port);
+  if (is_upgrade) {
+    mg_printf(bc, "Host: %s:%d\r\n", r->host, r->port);
+    if (!hdr_conn || hdr_conn->len == 0) {
+      mg_printf(bc, "Connection: Upgrade\r\n");
+    }
+  } else {
+    mg_printf(bc, "Host: %s:%d\r\nConnection: close\r\n", r->host, r->port);
+  }
 
   for (size_t i = 0; i < MG_MAX_HTTP_HEADERS && hm->headers[i].name.len > 0; i++) {
     struct mg_str name = hm->headers[i].name;
     struct mg_str val = hm->headers[i].value;
     if (name.len == 4 && strncasecmp(name.buf, "Host", 4) == 0) continue;
-    if (name.len == 10 && strncasecmp(name.buf, "Connection", 10) == 0) continue;
+    if (!is_upgrade && name.len == 10 && strncasecmp(name.buf, "Connection", 10) == 0) continue;
     if (name.len == 15 && strncasecmp(name.buf, "Accept-Encoding", 15) == 0) continue;
     if (name.len == 6 && strncasecmp(name.buf, "Origin", 6) == 0) {
       mg_printf(bc, "Origin: http://%s:%d\r\n", r->host, r->port);
@@ -2210,12 +2233,18 @@ static void fn_server(struct mg_connection *c, int ev, void *ev_data) {
     }
 
     forward_request(c, hm, r, stripped_uri);
+  } else if (ev == MG_EV_READ && c->pfn == NULL) {
+    struct mg_connection *bc = (struct mg_connection *) c->fn_data;
+    if (bc && c->recv.len > 0) {
+      mg_send(bc, c->recv.buf, c->recv.len);
+      c->recv.len = 0;
+    }
   } else if (ev == MG_EV_CLOSE) {
     struct mg_connection *bc = (struct mg_connection *) c->fn_data;
     if (bc) {
       struct backend_ctx *ctx = (struct backend_ctx *) bc->fn_data;
       if (ctx) ctx->client = NULL;
-      bc->is_closing = 1;
+      bc->is_draining = 1;
       c->fn_data = NULL;
     }
   }

@@ -16,7 +16,6 @@ On a jailbroken PS5, there is no user-configurable firewall (`pf`/`ipfw` is not 
 
 ## Roadmap
 - **Push-to-Proxy Announcement (`POST /api/announce`)**: allow payloads to self-register at startup via a structured announcement payload (`name`, `title`, `version`, `description`, `icon`, `port`, `base_path`) to populate the Hub automatically without relying solely on port scanning.
-- **WebSocket & TCP Tunneling**: add bidirectional `Upgrade: websocket` proxying and optional TCP forwarding / WebSocket-to-TCP bridging.
 
 ## Screenshots
 
@@ -35,6 +34,7 @@ On a jailbroken PS5, there is no user-configurable firewall (`pf`/`ipfw` is not 
 - **Self-filtering & Self-logs (`/httpsense/`)**: automatically excludes itself from the payload list. Opening `/httpsense/` shows the live **Proxy & Autodiscovery Log** (including accepted and discarded ports) and **Access Log**.
 - **Subpath routing + absolute-path fallback**: exposes payloads under `/<slug>/`, using `Referer` and `hs_target` cookie fallback so backend web UIs calling `/api/...` or `/assets/...` work without HTML/JS rewriting.
 - **Direct port forwarding (`/proxy/<port>/`)**: forwards any `/proxy/<port>/...` path directly to that TCP port on the console (even if not discovered or listed), with `Referer` and `hs_target` cookie fallback.
+- **WebSocket & HTTP Upgrade Tunneling (`ws://` / `wss://`)**: transparently proxies `Upgrade: websocket` (and any HTTP `Upgrade` subprotocols such as `Sec-WebSocket-Protocol`) over both `/<slug>/...` and `/proxy/<port>/...` with bidirectional raw framing, `Origin` rewriting, and full TLS/authentication enforcement.
 - **Edit Mode (`/?edit=1`)**: toggle **Edit** in the Hub to add custom URLs (with optional title and icon URL, auto-discovered if omitted), edit title/slug/icon of any discovered or manual entry, **Hide / Show** entries, or open a payload's raw port directly in a new tab.
 - **Icon caching (`/icon/<slug>`)**: fetches and caches each payload's icon in memory, with an inline SVG fallback.
 - **Optional authentication (`/login`, disabled by default)**: configured via `/data/httpsense/auth.conf` or `HTTPSENSE_PASS`.

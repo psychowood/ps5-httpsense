@@ -2,12 +2,14 @@
 """Functional and security test suite for HTTPSense (host build)."""
 
 import base64
+import hashlib
 import http.client
 import http.server
 import json
 import os
 import socket
 import ssl
+import struct
 import subprocess
 import tempfile
 import threading
@@ -51,6 +53,133 @@ def start_mock_server(handler_cls):
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     return srv, srv.server_address[1]
+
+
+def _ws_read_frame(sock):
+    hdr = b""
+    while len(hdr) < 2:
+        chunk = sock.recv(2 - len(hdr))
+        if not chunk:
+            raise EOFError("WebSocket closed")
+        hdr += chunk
+    b1, b2 = hdr[0], hdr[1]
+    opcode = b1 & 0x0F
+    masked = (b2 & 0x80) != 0
+    length = b2 & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", sock.recv(2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", sock.recv(8))[0]
+    mask = sock.recv(4) if masked else b""
+    payload = b""
+    while len(payload) < length:
+        chunk = sock.recv(length - len(payload))
+        if not chunk:
+            raise EOFError("WebSocket truncated")
+        payload += chunk
+    if masked:
+        payload = bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+    return opcode, payload
+
+
+def _ws_write_frame(sock, opcode, payload, mask=False):
+    header = bytearray([0x80 | (opcode & 0x0F)])
+    n = len(payload)
+    mask_bit = 0x80 if mask else 0x00
+    if n < 126:
+        header.append(mask_bit | n)
+    elif n < 65536:
+        header.append(mask_bit | 126)
+        header.extend(struct.pack("!H", n))
+    else:
+        header.append(mask_bit | 127)
+        header.extend(struct.pack("!Q", n))
+    if mask:
+        m = os.urandom(4)
+        header.extend(m)
+        data = bytes(payload[i] ^ m[i % 4] for i in range(n))
+    else:
+        data = payload
+    sock.sendall(bytes(header) + data)
+
+
+def start_ws_echo_server():
+    class WSHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.headers.get("Upgrade", "").lower() != "websocket":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<html><title>WSApp</title><body>ws</body></html>")
+                return
+            key = self.headers.get("Sec-WebSocket-Key", "")
+            accept = base64.b64encode(
+                hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+            ).decode()
+            proto = self.headers.get("Sec-WebSocket-Protocol", "")
+            origin = self.headers.get("Origin", "")
+            self.send_response(101, "Switching Protocols")
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept)
+            if proto:
+                self.send_header("Sec-WebSocket-Protocol", proto.split(",")[0].strip())
+            self.end_headers()
+            self.wfile.flush()
+            self.connection.settimeout(3.0)
+            try:
+                while True:
+                    op, data = _ws_read_frame(self.connection)
+                    if op == 8:
+                        _ws_write_frame(self.connection, 8, b"", mask=False)
+                        break
+                    elif op == 9:
+                        _ws_write_frame(self.connection, 10, data, mask=False)
+                    elif op in (1, 2):
+                        if op == 1:
+                            reply = f"{self.path}|{origin}|{data.decode()}".encode()
+                        else:
+                            reply = data[::-1]
+                        _ws_write_frame(self.connection, op, reply, mask=False)
+            except Exception:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), WSHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv, srv.server_address[1]
+
+
+def ws_connect(host, port, path, tls=False, extra_headers=None):
+    raw = socket.create_connection((host, port), timeout=3.0)
+    if tls:
+        ctx = ssl._create_unverified_context()
+        sock = ctx.wrap_socket(raw, server_hostname=host)
+    else:
+        sock = raw
+    key = base64.b64encode(os.urandom(16)).decode()
+    lines = [
+        f"GET {path} HTTP/1.1",
+        f"Host: {host}:{port}",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        f"Sec-WebSocket-Key: {key}",
+        "Sec-WebSocket-Version: 13",
+    ]
+    for k, v in (extra_headers or {}).items():
+        lines.append(f"{k}: {v}")
+    sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    head = buf.split(b"\r\n\r\n", 1)[0].decode(errors="replace")
+    return sock, head
 
 
 class TestHTTPSenseCore(unittest.TestCase):
@@ -396,6 +525,110 @@ class TestHTTPSenseAuthAndSecurity(unittest.TestCase):
             timeout=2,
         ).read().decode()
         self.assertIn("HTTPSense", hub)
+
+    def test_websocket_requires_auth_and_works_with_cookie(self):
+        ws_srv, ws_port = start_ws_echo_server()
+        try:
+            sock, head = ws_connect("127.0.0.1", self.listen_port, f"/proxy/{ws_port}/ws")
+            sock.close()
+            self.assertIn("401", head.splitlines()[0])
+
+            good = urllib.parse.urlencode({"user": "gg", "pass": "s3cr3t!"}).encode()
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.opener.open(urllib.request.Request(f"{self.base}/login", data=good), timeout=2)
+            cookie_val = ctx.exception.headers.get("Set-Cookie", "").split(";", 1)[0]
+
+            sock, head = ws_connect(
+                "127.0.0.1",
+                self.listen_port,
+                f"/proxy/{ws_port}/ws",
+                extra_headers={"Cookie": cookie_val, "Sec-WebSocket-Protocol": "ps5-control, json"},
+            )
+            self.assertIn("101", head.splitlines()[0])
+            self.assertIn("Sec-WebSocket-Protocol: ps5-control", head)
+            _ws_write_frame(sock, 1, b"ping-auth", mask=True)
+            op, payload = _ws_read_frame(sock)
+            self.assertEqual(op, 1)
+            self.assertIn("/ws||ping-auth", payload.decode())
+            _ws_write_frame(sock, 8, b"", mask=True)
+            sock.close()
+        finally:
+            ws_srv.shutdown()
+
+
+class TestHTTPSenseWebSocket(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.path.exists(BIN_PATH):
+            subprocess.run(["make", "-C", ROOT_DIR, "host"], check=True)
+        cls.ws_srv, cls.ws_port = start_ws_echo_server()
+        cls.tmpdir = tempfile.TemporaryDirectory()
+        cls.listen_port = free_port()
+        env = os.environ.copy()
+        env["HTTPSENSE_SCAN_RANGE"] = f"{cls.ws_port}-{cls.ws_port}"
+        cls.proc = subprocess.Popen(
+            [BIN_PATH, "-d", cls.tmpdir.name, "-l", f"http://127.0.0.1:{cls.listen_port}"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        cls.opener = make_opener(tls=True)
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            try:
+                cls.opener.open(f"https://127.0.0.1:{cls.listen_port}/favicon.svg", timeout=1).read()
+                break
+            except Exception:
+                time.sleep(0.1)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(timeout=3)
+        cls.tmpdir.cleanup()
+        cls.ws_srv.shutdown()
+
+    def test_wss_subpath_text_binary_and_subprotocol(self):
+        sock, head = ws_connect(
+            "127.0.0.1",
+            self.listen_port,
+            "/wsapp/stream?token=1",
+            tls=True,
+            extra_headers={
+                "Origin": f"https://127.0.0.1:{self.listen_port}",
+                "Sec-WebSocket-Protocol": "ps5-control, json",
+            },
+        )
+        self.assertIn("101", head.splitlines()[0])
+        self.assertIn("Sec-WebSocket-Protocol: ps5-control", head)
+
+        _ws_write_frame(sock, 1, b"hello-ps5", mask=True)
+        op, data = _ws_read_frame(sock)
+        self.assertEqual(op, 1)
+        self.assertEqual(data.decode(), f"/stream?token=1|http://127.0.0.1:{self.ws_port}|hello-ps5")
+
+        _ws_write_frame(sock, 2, b"\x01\x02\x03\x04", mask=True)
+        op, data = _ws_read_frame(sock)
+        self.assertEqual(op, 2)
+        self.assertEqual(data, b"\x04\x03\x02\x01")
+
+        _ws_write_frame(sock, 8, b"", mask=True)
+        sock.close()
+
+    def test_wss_dynamic_proxy_port(self):
+        sock, head = ws_connect(
+            "127.0.0.1",
+            self.listen_port,
+            f"/proxy/{self.ws_port}/tty",
+            tls=True,
+        )
+        self.assertIn("101", head.splitlines()[0])
+        _ws_write_frame(sock, 1, b"cmd", mask=True)
+        op, data = _ws_read_frame(sock)
+        self.assertEqual(op, 1)
+        self.assertEqual(data.decode(), "/tty||cmd")
+        _ws_write_frame(sock, 8, b"", mask=True)
+        sock.close()
 
 
 if __name__ == "__main__":
