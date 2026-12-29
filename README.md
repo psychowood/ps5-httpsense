@@ -4,13 +4,19 @@
 
 Minimal HTTP/HTTPS reverse proxy and auto-discovery hub for PS5 built with Mongoose (`7.24`).
 
-## Why HTTPSense?
-On a jailbroken PS5, every web-enabled payload (such as Payload Manager, Dump Forge, GarlicMgr, or Web File Manager) embeds its own standalone HTTP server listening on a different TCP port—typically with no unified index, no HTTPS, no authentication, and no way to look up open ports from OrbisOS userland.
+## Why HTTPSense & Security Model
+On a jailbroken PS5, there is no user-configurable firewall (`pf`/`ipfw` is not exposed to userland), and almost every web-enabled payload (file managers, package installers, payload loaders, or compute services like `PS5LM`) embeds its own standalone HTTP server bound to `0.0.0.0`—usually **without TLS** and **without authentication**. As a result, any device on the local network can reach potentially critical services directly.
 
-**HTTPSense** solves this with a single lightweight, single-threaded C payload (~375 KB `.elf`) on port `443` (with `8443` fallback) that:
+**HTTPSense** addresses this with a single lightweight, single-threaded C payload (~390 KB `.elf`) on port `443` (with `8443` fallback) that:
 - automatically discovers active HTML payloads on the console,
-- exposes them under clean `/<slug>/` subpaths with a sleek PS5-browser-friendly Hub, and
-- adds built-in TLS 1.3 (auto-generated self-signed ECDSA P-256 certificate with SAN) and optional authentication.
+- exposes them under clean `/<slug>/` subpaths with a PS5-browser-friendly Hub, and
+- adds built-in TLS 1.3 (auto-generated self-signed ECDSA P-256 certificate with SAN) and optional authentication (`/login` + HTTP Basic Auth).
+
+**Long-term goal:** payloads should bind exclusively to **`127.0.0.1` (`localhost`)** instead of `0.0.0.0`, minimizing open LAN ports and making **HTTPSense the single authenticated HTTPS entry point** on the console.
+
+## Roadmap
+- **Push-to-Proxy Announcement (`POST /api/announce`)**: allow payloads to self-register at startup via a structured announcement payload (`name`, `title`, `version`, `description`, `icon`, `port`, `base_path`) to populate the Hub automatically without relying solely on port scanning.
+- **WebSocket & TCP Tunneling**: add bidirectional `Upgrade: websocket` proxying and optional TCP forwarding / WebSocket-to-TCP bridging.
 
 ## Screenshots
 
